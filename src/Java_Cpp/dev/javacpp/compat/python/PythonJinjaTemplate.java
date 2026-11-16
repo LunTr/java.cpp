@@ -138,13 +138,19 @@ public final class PythonJinjaTemplate {
             Object.class));
     engine.registerFunction(
         new ELFunctionDefinition(
-            "",
-            "_cpp_py_tern",
-            PythonJinjaTemplate.class,
-            "pyTern",
-            Object.class,
-            Object.class,
-            Object.class));
+            "", "_cpp_py_callm", PythonJinjaTemplate.class, "callm", Object[].class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_name", PythonJinjaTemplate.class, "pyName", Object.class, Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_evalb", PyExpression.class, "evalb", Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_iter", PyExpression.class, "pyIter", Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_forif", PyExpression.class, "forIf", Object.class, Object.class, Object.class));
     engine.registerFunction(
         new ELFunctionDefinition(
             "", "_cpp_py_in", PythonJinjaTemplate.class, "pyIn", Object.class, Object.class));
@@ -182,6 +188,30 @@ public final class PythonJinjaTemplate {
             "", "_cpp_py_ndef", PythonJinjaTemplate.class, "pyNdef", Object.class));
     engine.registerFunction(
         new ELFunctionDefinition(
+            "", "_cpp_py_isiter", PythonJinjaTemplate.class, "pyIsIter", Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_isseq", PythonJinjaTemplate.class, "pyIsSeq", Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_isstr", PythonJinjaTemplate.class, "pyIsStr", Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_isnum", PythonJinjaTemplate.class, "pyIsNum", Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_isint", PythonJinjaTemplate.class, "pyIsInt", Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_isfloat", PythonJinjaTemplate.class, "pyIsFloat", Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_isbool", PythonJinjaTemplate.class, "pyIsBool", Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
+            "", "_cpp_py_ismap", PythonJinjaTemplate.class, "pyIsMap", Object.class));
+    engine.registerFunction(
+        new ELFunctionDefinition(
             "", "_cpp_tuple", PythonJinjaTemplate.class, "pyTuple", Object[].class));
     engine.registerFunction(
         new ELFunctionDefinition(
@@ -201,6 +231,8 @@ public final class PythonJinjaTemplate {
           }
 
           public Object filter(Object var, JinjavaInterpreter interpreter, String... args) {
+            if (var instanceof PyDeferredError) return var;
+            if (var instanceof PyJinjaTuple tuple) return new ArrayList<>(tuple.inner);
             if (var instanceof Map<?, ?> map) return new ArrayList<>(map.keySet());
             return delegate.filter(var, interpreter, args);
           }
@@ -220,6 +252,7 @@ public final class PythonJinjaTemplate {
           }
 
           public Object filter(Object value, JinjavaInterpreter interpreter, String... args) {
+            if (value instanceof PyDeferredError) return value;
             return dumpsJson(unnone(value), false, null, null, false);
           }
 
@@ -228,6 +261,7 @@ public final class PythonJinjaTemplate {
               JinjavaInterpreter interpreter,
               Object[] args,
               Map<String, Object> kwargs) {
+            if (value instanceof PyDeferredError) return value;
             Integer indent = null;
             if (kwargs.get("indent") != null) {
               indent = ((Number) kwargs.get("indent")).intValue();
@@ -236,7 +270,7 @@ public final class PythonJinjaTemplate {
                 unnone(value),
                 truth(kwargs.getOrDefault("ensure_ascii", false)),
                 indent,
-                (List<String>) kwargs.get("separators"),
+                (List<String>) unnone(kwargs.get("separators")),
                 truth(kwargs.getOrDefault("sort_keys", false)));
           }
         });
@@ -247,6 +281,7 @@ public final class PythonJinjaTemplate {
           }
 
           public Object filter(Object var, JinjavaInterpreter interpreter, String... args) {
+            if (var instanceof PyDeferredError) return var;
             return pySum(var);
           }
         });
@@ -260,6 +295,7 @@ public final class PythonJinjaTemplate {
           }
 
           public Object filter(Object var, JinjavaInterpreter interpreter, String... args) {
+            if (var instanceof PyDeferredError) return var;
             Object substitute = "";
             if (args.length > 0) {
               substitute = args[0];
@@ -278,6 +314,7 @@ public final class PythonJinjaTemplate {
           }
 
           public Object filter(Object var, JinjavaInterpreter interpreter, String... args) {
+            if (var instanceof PyDeferredError) return var;
             // jinja2's attr filter resolves getattr only; on an Undefined value the
             // lookup itself raises UndefinedError.
             if (var == null || var instanceof Undefined)
@@ -304,6 +341,7 @@ public final class PythonJinjaTemplate {
           }
 
           public Object filter(Object var, JinjavaInterpreter interpreter, String... args) {
+            if (var instanceof PyDeferredError) return var;
             String text = dev.javacpp.python.Py.str(unnone(var));
             StringBuilder out = new StringBuilder(text.length());
             for (String piece : text.split("(?=[-\\s])|(?<=[-\\s])", -1)) {
@@ -330,7 +368,9 @@ public final class PythonJinjaTemplate {
               // jinja2's upper/lower/capitalize/trim filters stringify the value first
               // (true|upper -> 'TRUE'), unlike the py_* str-method port.
               Object input;
-              if (var instanceof Undefined) {
+              if (var instanceof PyDeferredError) {
+                return var;
+              } else if (var instanceof Undefined) {
                 input = "";
               } else if (var instanceof String) {
                 input = var;
@@ -349,6 +389,7 @@ public final class PythonJinjaTemplate {
             }
 
             public Object filter(Object var, JinjavaInterpreter interpreter, String... args) {
+              if (var instanceof PyDeferredError) return var;
               return PythonStrings.apply(method, filterInput(var), unnone(args));
             }
 
@@ -357,6 +398,7 @@ public final class PythonJinjaTemplate {
                 JinjavaInterpreter interpreter,
                 Object[] args,
                 Map<String, Object> kwargs) {
+              if (var instanceof PyDeferredError) return var;
               return PythonStrings.apply(method, filterInput(var), unnone(args));
             }
 
@@ -498,17 +540,40 @@ public final class PythonJinjaTemplate {
   }
 
   /**
-   * dict.name access on literals and parenthesised values ('{..}.k', '(x).k').
-   * A null/Undefined base is an unbound name or a missing-key chain whose next
-   * attribute lookup raises jinja2's UndefinedError.
+   * {@code base.name} attribute read for every non-native base: Map key lookup
+   * (jinja2's getitem fallback), Namespace field, range start/stop/step. A
+   * null/Undefined base is an unbound name or a missing-key chain whose next
+   * attribute lookup raises jinja2's UndefinedError; dunder reads are the
+   * sandbox SecurityError, deferred like the rest so the failure only fires
+   * where the result is observed.
    */
   public static Object dictGet(Object value, Object key) {
-    if (value == null || value instanceof Undefined)
-      throw error(PythonErrorType.UNDEFINED_ERROR, "base is undefined");
+    if (value instanceof PyDeferredError) return value;
+    if (value instanceof Undefined missing) {
+      String detail = "object has no attribute";
+      if (missing.hint != null) {
+        detail = missing.hint;
+      }
+      return new PyDeferredError(error(PythonErrorType.UNDEFINED_ERROR, detail));
+    }
+    if (value == null) {
+      return new PyDeferredError(
+          error(
+              PythonErrorType.UNDEFINED_ERROR,
+              "'None' has no attribute '" + unnone(key) + "'"));
+    }
     Object name = unnone(key);
+    // jinja2's compiler emits undefined for attribute reads starting with '__'.
+    if (name instanceof String text && text.startsWith("__")) return Undefined.INSTANCE;
     if (value instanceof Map<?, ?> map) {
-      if (map.containsKey(name)) {
-        return map.get(name);
+      if (name instanceof String text) {
+        // getattr beats getitem: safe dict methods resolve to a (truthy) bound
+        // method even when a same-named key exists; unsafe ones go undefined.
+        if (SAFE_DICT_METHODS.contains(text)) return new PyMethod(text, "dict", value);
+        if (UNSAFE_DICT_METHODS.contains(text)) return Undefined.INSTANCE;
+        if (map.containsKey(text)) {
+          return map.get(text);
+        }
       }
       return Undefined.INSTANCE;
     }
@@ -518,6 +583,26 @@ public final class PythonJinjaTemplate {
         return Undefined.INSTANCE;
       }
       return resolved;
+    }
+    if (value instanceof PyRange range) {
+      if ("start".equals(name)) return range.start;
+      if ("stop".equals(name)) return range.stop;
+      if ("step".equals(name)) return range.step;
+      if (RANGE_METHODS.contains(name)) return new PyMethod(String.valueOf(name), "range", value);
+      return Undefined.INSTANCE;
+    }
+    if (value instanceof dev.javacpp.python.PyTuple<?>) {
+      if (TUPLE_METHODS.contains(name)) return new PyMethod(String.valueOf(name), "tuple", value);
+      return Undefined.INSTANCE;
+    }
+    if (value instanceof List<?>) {
+      if (LIST_METHODS.contains(name)) return new PyMethod(String.valueOf(name), "list", value);
+      return Undefined.INSTANCE;
+    }
+    if (value instanceof CharSequence) {
+      if (PythonStrings.NAMES.contains(name) || EXTRA_STR_METHODS.contains(name))
+        return new PyMethod(String.valueOf(name), "str", value);
+      return Undefined.INSTANCE;
     }
     return Undefined.INSTANCE;
   }
@@ -541,11 +626,11 @@ public final class PythonJinjaTemplate {
 
   /** Python equality: unlike jinjava's coercing ==, mismatched types just compare false. */
   public static Object pyEq(Object left, Object right) {
-    return dev.javacpp.python.Py.equal(strict(left), strict(right));
+    return dev.javacpp.python.Py.equal(unnone(left), unnone(right));
   }
 
   public static Object pyNe(Object left, Object right) {
-    return !dev.javacpp.python.Py.equal(strict(left), strict(right));
+    return !dev.javacpp.python.Py.equal(unnone(left), unnone(right));
   }
 
   /** Python /: always float division, and division by zero raises. */
@@ -572,6 +657,9 @@ public final class PythonJinjaTemplate {
 
   /** Python %: floored modulo, keeping float results when either side is float. */
   public static Object pyMod(Object left, Object right) {
+    if (left instanceof CharSequence fmt) {
+      return PyExpression.percent(fmt.toString(), right);
+    }
     if (!isFloat(left) && !isFloat(right)) {
       long a = pyLong(left), b = pyLong(right);
       if (b == 0)
@@ -590,8 +678,8 @@ public final class PythonJinjaTemplate {
 
   /** jinja2 has no len builtin - 'len(x)' raises UndefinedError when evaluated. */
   public static Object pyLen(Object value) {
-    // Deferred: jinjava evaluates _cpp_py_tern arguments eagerly, so a 'len' in a
-    // dead ternary arm must not fail unless the result is actually observed.
+    // Deferred: jinjava eagerly evaluates function arguments, so a 'len' inside
+    // an eagerly-built call must not fail unless the result is actually observed.
     return new PyDeferredError(error(PythonErrorType.UNDEFINED_ERROR, "'len' is undefined"));
   }
 
@@ -600,7 +688,7 @@ public final class PythonJinjaTemplate {
    * used for eager-evaluated expressions whose failure must stay lazy.
    */
   public static final class PyDeferredError {
-    private final PythonException error;
+    final PythonException error;
 
     PyDeferredError(PythonException error) {
       this.error = error;
@@ -613,12 +701,205 @@ public final class PythonJinjaTemplate {
     return value;
   }
 
-  /** Python ternary / or / and helper: returns the deciding operand by truthiness. */
-  public static Object pyTern(Object cond, Object ifTrue, Object ifFalse) {
-    if (dev.javacpp.python.Py.truth(unnone(cond))) {
-      return ifTrue;
+  /**
+   * Python {@code base.name(args)} dispatch for method names outside the str set the
+   * py_* filters port. jinja2 resolves getattr first: dict/list/tuple/range safe
+   * methods run, mutating ones are the sandbox SecurityError, dunder names too, and
+   * everything else is the UndefinedError a failed getattr+getitem produces. A map
+   * key holding a non-callable value surfaces Python's 'not callable' TypeError.
+   */
+  /**
+   * Wraps a bare-name member-access base: an unbound name ('x.y' where x is not a
+   * binding) raises jinja2's "'x' is undefined"; a defined-but-None name stays
+   * null so the attribute helper can report "'None' has no attribute".
+   */
+  public static Object pyName(Object value, Object name) {
+    if (value != null && !(value instanceof Undefined)) return value;
+    JinjavaInterpreter interpreter = JinjavaInterpreter.getCurrent();
+    String text = String.valueOf(name);
+    if (interpreter != null && interpreter.getContext().containsKey(text)) return value;
+    throw error(PythonErrorType.UNDEFINED_ERROR, "'" + text + "' is undefined");
+  }
+
+  public static Object callm(Object... args) {
+    Object base = args[0];
+    if (base instanceof PyDeferredError) return base;
+    String name = String.valueOf(unnone(args[1]));
+    if (base instanceof Undefined || base == null) {
+      String detail =
+          base == null
+              ? "'None' has no attribute '" + name + "'"
+              : "object has no attribute";
+      if (base instanceof Undefined missing && missing.hint != null) detail = missing.hint;
+      throw error(PythonErrorType.UNDEFINED_ERROR, detail);
     }
-    return ifFalse;
+    Object value = unnone(base);
+    // Real dunder attributes (__class__/__len__/...) exist, so the sandbox refuses
+    // them; other underscore names miss getattr and stay on the getitem path.
+    if (name.startsWith("__") && name.endsWith("__") && name.length() > 4)
+      throw unsafeAttr(name, pyType(value));
+    if (value instanceof Map<?, ?> map) {
+      return dictCall(map, name, args);
+    }
+    if (value instanceof dev.javacpp.python.PyTuple<?> tuple) {
+      if ("index".equals(name)) return listIndex(tuple, args, attrLabel(value));
+      if ("count".equals(name)) return listCount(tuple, args);
+      throw noAttr(attrLabel(value), name);
+    }
+    if (value instanceof PyRange range) {
+      if ("count".equals(name) || "index".equals(name)) {
+        Object target = args.length > 2 ? args[2] : null;
+        for (int i = 0; i < range.size(); i++) {
+          if (dev.javacpp.python.Py.equal(range.get(i), unnone(target))) {
+            return "count".equals(name) ? 1L : (long) i;
+          }
+        }
+        if ("count".equals(name)) return 0L;
+        throw error(
+            PythonErrorType.VALUE_ERROR,
+            dev.javacpp.python.Py.repr(target) + " is not in range");
+      }
+      throw noAttr(attrLabel(value), name);
+    }
+    if (value instanceof List<?> list) {
+      if (UNSAFE_LIST_METHODS.contains(name)) throw unsafeAttr(name, pyType(value));
+      if ("index".equals(name)) return listIndex(list, args, attrLabel(value));
+      if ("count".equals(name)) return listCount(list, args);
+      if ("copy".equals(name)) return new ArrayList<>(list);
+      throw noAttr(attrLabel(value), name);
+    }
+    if (value instanceof CharSequence) {
+      if (PythonStrings.NAMES.contains(name)) {
+        Object[] callArgs = new Object[args.length - 2];
+        System.arraycopy(args, 2, callArgs, 0, callArgs.length);
+        return PythonStrings.apply(name, value, callArgs);
+      }
+      if (EXTRA_STR_METHODS.contains(name)) {
+        if ("format".equals(name)) {
+          Object[] callArgs = new Object[args.length - 2];
+          System.arraycopy(args, 2, callArgs, 0, callArgs.length);
+          return PyExpression.format(value.toString(), callArgs, Map.of());
+        }
+        throw error(
+            PythonErrorType.TYPE_ERROR,
+            "str." + name + " is not implemented in this environment");
+      }
+      throw noAttr(attrLabel(value), name);
+    }
+    throw noAttr(attrLabel(value), name);
+  }
+
+  /** Safe dict methods: callable via callm and truthy as attribute reads. */
+  private static final java.util.Set<String> SAFE_DICT_METHODS =
+      java.util.Set.of("get", "items", "keys", "values", "copy", "fromkeys");
+
+  /** Mutating methods the sandbox refuses (getattr succeeds, is_safe_attribute fails). */
+  private static final java.util.Set<String> UNSAFE_DICT_METHODS =
+      java.util.Set.of("clear", "pop", "popitem", "setdefault", "update");
+
+  private static final java.util.Set<String> UNSAFE_LIST_METHODS =
+      java.util.Set.of(
+          "append", "clear", "extend", "insert", "pop", "remove", "reverse", "sort");
+  private static final java.util.Set<String> LIST_METHODS =
+      java.util.Set.of("index", "count", "copy");
+  private static final java.util.Set<String> TUPLE_METHODS =
+      java.util.Set.of("index", "count");
+  private static final java.util.Set<String> RANGE_METHODS =
+      java.util.Set.of("index", "count");
+
+  /** Real str methods outside the py_* filter set - truthy as reads, unimplemented as calls. */
+  private static final java.util.Set<String> EXTRA_STR_METHODS =
+      java.util.Set.of("format", "format_map", "encode", "casefold", "translate", "maketrans");
+
+  private static Object dictCall(Map<?, ?> map, String name, Object[] args) {
+    if (UNSAFE_DICT_METHODS.contains(name)) throw unsafeAttr(name, "dict");
+    switch (name) {
+      case "get" -> {
+        if (args.length < 3)
+          throw error(PythonErrorType.TYPE_ERROR, "get expected at least 1 argument, got 0");
+        Object key = unnone(args[2]);
+        Object fallback = args.length > 3 ? args[3] : null;
+        Object found = map.containsKey(key) ? map.get(key) : fallback;
+        // dict.get yields None for missing keys and null values; a Java null would
+        // render '' where Python prints 'None'.
+        return found == null ? dev.javacpp.python.PyNone.INSTANCE : found;
+      }
+      case "items" -> {
+        List<Object> pairs = new ArrayList<>(map.size());
+        for (var entry : map.entrySet())
+          pairs.add(dev.javacpp.python.PyTuple.wrap(List.of(entry.getKey(), entry.getValue())));
+        return new PyDictView("dict_items", pairs);
+      }
+      case "keys" -> {
+        return new PyDictView("dict_keys", new ArrayList<>(map.keySet()));
+      }
+      case "values" -> {
+        return new PyDictView("dict_values", new ArrayList<>(map.values()));
+      }
+      case "copy" -> {
+        return new LinkedHashMap<>(map);
+      }
+      case "fromkeys" -> {
+        Map<Object, Object> built = new LinkedHashMap<>();
+        Object fill = args.length > 3 ? args[3] : null;
+        java.util.Iterator<?> keys = iterate(args[2]);
+        while (keys.hasNext()) built.put(keys.next(), fill);
+        return built;
+      }
+      default -> {
+        // getitem fallback: a key whose value is then called like a method.
+        if (map.containsKey(name)) {
+          throw error(
+              PythonErrorType.TYPE_ERROR,
+              "'" + pyType(unnone(map.get(name))) + "' object is not callable");
+        }
+        throw noAttr("dict object", name);
+      }
+    }
+  }
+
+  private static Object listIndex(List<?> list, Object[] args, String label) {
+    Object target = args.length > 2 ? args[2] : null;
+    for (int i = 0; i < list.size(); i++) {
+      if (dev.javacpp.python.Py.equal(list.get(i), unnone(target))) return (long) i;
+    }
+    throw error(
+        PythonErrorType.VALUE_ERROR,
+        dev.javacpp.python.Py.repr(target) + " is not in " + label.replace(" object", ""));
+  }
+
+  private static Object listCount(List<?> list, Object[] args) {
+    Object target = args.length > 2 ? args[2] : null;
+    long found = 0;
+    for (Object item : list) {
+      if (dev.javacpp.python.Py.equal(item, unnone(target))) found++;
+    }
+    return found;
+  }
+
+  private static PythonException unsafeAttr(String name, String type) {
+    return error(
+        PythonErrorType.SECURITY_ERROR,
+        "access to attribute '" + name + "' of '" + type + "' object is unsafe.");
+  }
+
+  private static PythonException noAttr(String label, String name) {
+    return error(
+        PythonErrorType.UNDEFINED_ERROR, "'" + label + "' has no attribute '" + name + "'");
+  }
+
+  /** jinja2's object_type_repr: 'dict object'/'str object'/... and 'None' for None. */
+  private static String attrLabel(Object value) {
+    return value == null ? "None" : pyType(value) + " object";
+  }
+
+  private static String pyType(Object value) {
+    if (value == null) return "NoneType";
+    if (value instanceof PyRange) return "range";
+    if (value instanceof dev.javacpp.python.PyTuple<?>) return "tuple";
+    if (value instanceof PyJinjaTuple) return "tuple";
+    if (value instanceof PyDictView view) return view.kind;
+    return dev.javacpp.python.Py.typeName(value);
   }
 
   /** jinja2 '{% if X %}' truthiness: PyObject_IsTrue on the condition. */
@@ -633,6 +914,67 @@ public final class PythonJinjaTemplate {
 
   public static Object pyIsFalse(Object value) {
     return unnone(value) instanceof Boolean flag && !flag;
+  }
+
+  /** jinja2 'x is iterable': iter() works on str/list/tuple/dict/range/generator. */
+  public static Object pyIsIter(Object value) {
+    Object v = unnone(value);
+    if (v == null) return false;
+    return v instanceof CharSequence
+        || v instanceof Iterable<?>
+        || v instanceof java.util.Iterator<?>
+        || v instanceof Map<?, ?>
+        || v.getClass().isArray();
+  }
+
+  /** jinja2 'x is sequence': len + __getitem__ - str/list/tuple/dict/range, not generator. */
+  public static Object pyIsSeq(Object value) {
+    Object v = unnone(value);
+    if (v == null) return false;
+    return v instanceof CharSequence
+        || v instanceof List<?>
+        || v instanceof Map<?, ?>
+        || v instanceof PyRange
+        || v.getClass().isArray();
+  }
+
+  /** jinja2 'x is string'. */
+  public static Object pyIsStr(Object value) {
+    Object v = unnone(value);
+    return v instanceof CharSequence || v instanceof com.hubspot.jinjava.objects.SafeString;
+  }
+
+  /** jinja2 'x is number': Python bool counts as a number. */
+  public static Object pyIsNum(Object value) {
+    Object v = unnone(value);
+    return v instanceof Number || v instanceof Boolean;
+  }
+
+  /** jinja2 'x is integer': Python bool is an int. */
+  /** jinja2 'x is integer': Python bool is deliberately not an integer test result. */
+  public static Object pyIsInt(Object value) {
+    Object v = unnone(value);
+    return v instanceof Byte
+        || v instanceof Short
+        || v instanceof Integer
+        || v instanceof Long
+        || v instanceof java.math.BigInteger;
+  }
+
+  /** jinja2 'x is float'. */
+  public static Object pyIsFloat(Object value) {
+    Object v = unnone(value);
+    return v instanceof Float || v instanceof Double;
+  }
+
+  /** jinja2 'x is boolean'. */
+  public static Object pyIsBool(Object value) {
+    return unnone(value) instanceof Boolean;
+  }
+
+  /** jinja2 'x is mapping': dict-like values (Map). */
+  public static Object pyIsMap(Object value) {
+    return unnone(value) instanceof Map<?, ?>;
   }
 
   /** Force observation of a deferred-error value ('{% set t = len() %}' must fail). */
@@ -726,7 +1068,11 @@ public final class PythonJinjaTemplate {
     }
     if (value instanceof List<?> list) {
       int size = list.size(), at = i.intValue();
-      if (at >= size || at < -size) return null;
+      if (at >= size || at < -size) {
+        // jinja2's environment.getitem hint for a failed list subscript; a later
+        // '.attr' lookup re-raises it as the UndefinedError message.
+        return new Undefined("list object has no element " + i);
+      }
       return list.get((at + size) % size);
     }
     if (value instanceof PyRange range) {
@@ -819,7 +1165,7 @@ public final class PythonJinjaTemplate {
     return Long.valueOf(intTotal);
   }
 
-  private static Object unnone(Object value) {
+  static Object unnone(Object value) {
     strict(value);
     if (value instanceof dev.javacpp.python.PyNone) return null;
     // Internally a jinja tuple behaves exactly like a PyTuple; the wrapper only
@@ -864,6 +1210,7 @@ public final class PythonJinjaTemplate {
           }
 
           public Object filter(Object var, JinjavaInterpreter interpreter, String... args) {
+            if (var instanceof PyDeferredError) return var;
             if (args.length == 0 && (name.equals("select") || name.equals("reject")))
               return truthySelect(var, name.equals("select"));
             return PyGenerator.wrap(generator, delegate.filter(var, interpreter, args));
@@ -871,6 +1218,7 @@ public final class PythonJinjaTemplate {
 
           public Object filter(
               Object var, JinjavaInterpreter interpreter, Object[] args, Map<String, Object> kwargs) {
+            if (var instanceof PyDeferredError) return var;
             if (args.length == 0 && (name.equals("select") || name.equals("reject")))
               return truthySelect(var, name.equals("select"));
             return PyGenerator.wrap(generator, delegate.filter(var, interpreter, args, kwargs));
@@ -1050,6 +1398,53 @@ public final class PythonJinjaTemplate {
     }
   }
 
+  /** Bound-method stand-in for attribute reads like 'd.items': truthy, reprs Python-like. */
+  public static final class PyMethod {
+    final String name;
+    final String owner;
+    final Object base;
+
+    PyMethod(String name, String owner, Object base) {
+      this.name = name;
+      this.owner = owner;
+      this.base = base;
+    }
+
+    @Override
+    public String toString() {
+      return "<built-in method " + name + " of " + owner + " object at 0x0>";
+    }
+  }
+
+  /**
+   * dict_items/dict_keys/dict_values view: prints like the Python view object and
+   * iterates its (tuple-pair) elements for '{% for k, v in d.items() %}'.
+   */
+  public static final class PyDictView extends AbstractCollection<Object> {
+    final String kind;
+    private final List<Object> items;
+
+    PyDictView(String kind, List<Object> items) {
+      this.kind = kind;
+      this.items = items;
+    }
+
+    @Override
+    public Iterator<Object> iterator() {
+      return items.iterator();
+    }
+
+    @Override
+    public int size() {
+      return items.size();
+    }
+
+    @Override
+    public String toString() {
+      return kind + "(" + dev.javacpp.python.Py.repr(items) + ")";
+    }
+  }
+
   public static final class PyGenerator implements Iterable<Object> {
     private final String name;
     private final List<Object> items;
@@ -1091,7 +1486,14 @@ public final class PythonJinjaTemplate {
 
   /** ChainableUndefined: renders empty, is falsy, and marks resolved-null EL results. */
   static final class Undefined extends java.util.AbstractCollection<Object> {
-    static final Undefined INSTANCE = new Undefined();
+    static final Undefined INSTANCE = new Undefined(null);
+    // jinja2's undefined carries the lookup failure that produced it
+    // ("list object has no element 0"); a chained attribute access re-raises it.
+    final String hint;
+
+    Undefined(String hint) {
+      this.hint = hint;
+    }
 
     @Override
     public Iterator<Object> iterator() {

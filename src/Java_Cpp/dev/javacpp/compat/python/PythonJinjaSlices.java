@@ -74,11 +74,20 @@ final class PythonJinjaSlices {
       }
       parts.add(text.substring(from, end));
       while (parts.size() < 3) parts.add("");
-      result
-          .append(isLiteralBase(object) ? "_cpp_python_slice_soft(" : "_cpp_python_slice(")
-          .append(object);
-      for (String part : parts)
-        result.append(',').append(part.isBlank() ? "none" : normalize(part));
+      if (isLiteralBase(object)) {
+        result.append("_cpp_python_slice_soft(");
+      } else {
+        result.append("_cpp_python_slice(");
+      }
+      result.append(object);
+      for (String part : parts) {
+        result.append(',');
+        if (part.isBlank()) {
+          result.append("none");
+        } else {
+          result.append(normalize(part));
+        }
+      }
       result.append(')');
       i = end;
     }

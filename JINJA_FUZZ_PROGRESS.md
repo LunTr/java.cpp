@@ -13,8 +13,9 @@
 | 阶段 | 结果 |
 |---|---|
 | 语义层差分（Py/PythonStrings/PythonSlices/bytes/JSON/比较协议） | 59,892 用例全部通过 |
-| 全量回归（61 个 surefire 报告） | 0 失败 0 错误 |
-| Jinja 模板差分 fuzz（3000 用例，真实 jinja2 权威输出） | 失败数 927 → 656 → 435 → 329 → 191 → **1**（进行中） |
+| Jinja 模板差分 fuzz（3000 用例，真实 jinja2 权威输出） | 失败数 927 → 656 → 435 → 329 → 191 → 1 → **0（全通过）** |
+| Jinja 固定契约（63 用例，真实 chat template 路径） | 63/63 通过 |
+| 全量回归（62 个 surefire 报告） | 89,713 用例，0 失败 0 错误 |
 
 失败收敛曲线：
 
@@ -22,8 +23,24 @@
 - 656：生成器改为类型良构文法后，剩余真实语义差。
 - 435：`==/!=/%/////~` 函数化、`for...else`、`and/or` 操作数语义、`is` 测试、元组字面量。
 - 329：括号链式改写、operand 边界、`{` 支持、`not` 调用括号化修复后。
-- **191（当前）**：`not` 函数化、`is`/`dict` 属性访问、`tojson`/`title`/`slices`/标签关键字拆分修复后。
-- **1（当前）**：批量修复后剩 case=612（`ns.count + (n-n)` 里 `+`/`-` 或 `|sum` 产 Double → `'0.0'` vs `'0'`）。
+- **191**：`not` 函数化、`is`/`dict` 属性访问、`tojson`/`title`/`slices`/标签关键字拆分修复后。
+- **1**：批量修复后剩 case=612（`(ilist|sum)` 空列表求和渲染 `'0.0'` vs oracle `'0'`）。
+- **0（当前）**：case=612 归类为**类型转换**缺陷——`pySum` 末尾 `floating ? Double.valueOf(..) : Long.valueOf(..)`
+  是 JLS §15.25 数值条件表达式：两个装箱数值操作数先拆箱再做二元数值提升，`long` 被提升成 `double`，
+  返回值永远是 `Double`。改成分支返回后空列表返回 `Long 0`。本轮同时把三个 Jinja 文件中的全部
+  三元表达式改写为可读分支结构。
+  - 归零后 `PythonJinjaContractTest` 暴露 4 个回归，按系统性类别修复：
+    - `Undefined` 携带 `hint`：`_cpp_python_index` 对越界 list 产生 `Undefined("list object has no element N")`；
+      `_cpp_dictget` 对 `Undefined`/`null` 基座返回 `PyDeferredError(UndefinedError(hint))`——惰性传递，
+      渲染/真值/比较/`{% set %}` 等观测点才抛出。死三元臂中 `undefined.attr.strip()` 不再急切失败。
+    - 全部自定义过滤器入口 `PyDeferredError` 直通（tojson/sum/default/attr/title/upper|lower|capitalize|trim/
+      py_*/list/generator 两路重载）。
+    - `isTests` 移植面扩展：`undefined`→`_cpp_py_ndef/defined`，`iterable/sequence/string/number/boolean/
+      integer/float/mapping`→新增 `_cpp_py_is*` 单参辅助（jinjava 的同名 test 不认识我们的
+      `Undefined`/`PyRange`/`PyJinjaTuple` 哨兵，且 `String`/`Boolean` 语义与 jinja2 不一致——
+      jinja2 中 str 可迭代、bool 是 int/number）。
+      其余 `is` 测试名（`sameas`/`in`/`divisibleby`/比较类）保持 jinjava 原生，不再被错误改写成相等比较。
+      `x is T ARG` 对移植名仍分流 `raise_exception`/`\u0002` 哨兵。
   - 非法切片：`literal[a:b]` 走 `_cpp_python_slice_soft`（const-fold → TypeError/IndexError→Undefined），非字面量基座 `_cpp_python_slice` 透出 TypeError。
   - `PyRange`/`PyGenerator`/`PyJinjaTuple` 改 Iterable/PySized/PyComparable，绕过 jinjava resolver 的 List→PyList 包装（宏参数/set 保 repr）。
   - `len()` 返回 `PyDeferredError`（死三元臂惰性），观测点 `strict()`：unnone/getAsString/pyEq/pyNe/pyIn/iterate/sliceIndex/`{% set %}` RHS。
@@ -31,7 +48,8 @@
   - `x is true/false` 恒等测试 `_cpp_py_istrue/isfalse`（`0.0 is false`→False）；`is none/defined` 保持 eq/ndef。
   - `{% if/elif/while %}` 条件包 `_cpp_py_truthy`；`forElse` 单遍 out 坐标重写 + 按 for 帧 ifDepth 配对嵌套 else。
   - `wordAt` 深度改绝对（括号从 0 计）——修嵌套三元/else 配对失败。
-  - `.attr` 标识符基座对 `{content,role,x,y,k}` 走 `_cpp_dictget`（dictGet null/Undefined 基座抛 UndefinedError）。
+  - `.attr` 标识符基座对 `{content,role,x,y,k}` 走 `_cpp_dictget`（dictGet 对 null/Undefined 基座
+    返回 `PyDeferredError`，观测时以基座携带的 hint 抛 `UndefinedError`）。
   - `select|reject` 无参按真值过滤（两个重载都要处理）；`default`/`attr`/`sum`/`upper|lower|capitalize|trim` 自定义语义。
   - `tojson` 对 Undefined/Namespace/PyRange/PyGenerator 抛 TypeError；`isTests` 挪到 ternary 前。
 
@@ -53,19 +71,24 @@
   `%`→`_cpp_py_mod`，`~`→`_cpp_py_cat`，`in`/`not in`→`_cpp_py_in`/`_cpp_py_notin`，
   `a and b`→`_cpp_py_tern(a,b,a)`，`a or b`→`_cpp_py_tern(a,a,b)`，
   `not X`→`_cpp_py_not(X)`（操作数延伸到 `and`/`or`；`is not`/`not in` 中的 `not` 跳过），
-  `x is defined`→`_cpp_py_ndef/defined`，`x is y`/`x is not y`→`_cpp_py_eq/ne`。
+  `x is defined/undefined`→`_cpp_py_defined/ndef`，`x is none`→`_cpp_py_eq/ne`，
+  `x is true/false`→`_cpp_py_istrue/isfalse`，`x is iterable/sequence/string/number/boolean/
+  integer/float/mapping`→`_cpp_py_is*` 单参测试，其余测试名留给 jinjava 原生 `is` 求值。
 - `{% if/elif/while/do/print %}`：关键字后接 `argSafe` 表达式；
   `{% set t = e %}`：`=` 右侧 `argSafe`；`{% for t in e %}`：` in ` 右侧 `argSafe`。
 
 ### `PythonJinjaTemplate` 注册内容
 
-- 函数：`_cpp_python_slice`、`_cpp_python_index`、`_cpp_dictget`、`_cpp_py_eq/ne/tdiv/floordiv/mod/cat/tern/in/notin/not/defined/ndef`、
-  `_cpp_tuple`、`_cpp_raw`、`range`、`len`、`namespace`、`raise_exception`、`strftime_now`。
+- 函数：`_cpp_python_slice`/`_cpp_python_slice_soft`、`_cpp_python_index`、`_cpp_dictget`、
+  `_cpp_py_eq/ne/tdiv/floordiv/mod/cat/tern/in/notin/not/truthy/strict/defined/ndef/istrue/isfalse`、
+  `_cpp_py_isiter/isseq/isstr/isnum/isint/isfloat/isbool/ismap`、
+  `_cpp_tuple`、`_cpp_raw`、`range`、`len`（→`PyDeferredError`）、`namespace`、`raise_exception`、`strftime_now`。
 - 过滤器：`py_*` 字符串方法（`PythonStrings` 语义 + `Undefined` 兜底）、
   `title`（jinja2 分词规则：`-`/空白断词，`_` 不断）、`upper`/`lower`/`capitalize`/`trim`、
   `tojson`（`PythonJson.dumps`）、generator 包装（`map/select/reject/batch/unique` → `PyGenerator`，
   迭代时物化、渲染时显示 `<generator object ... at 0x0>`）。
-- `Undefined`：可链 `falsy` 哨兵集合，渲染为空串。
+- `Undefined`：可链 `falsy` 哨兵集合，渲染为空串；可携带 `hint`（越界下标等），链上 `.attr`
+  经 `dictGet` 转成 `PyDeferredError`（观测时以 hint 为 message 抛 `UndefinedError`）。
 - `PythonInterpreter.getAsString`：`null`/`PyNone`→`None`，`Undefined`→空，`PyRange`/`PyGenerator`/namespace→各自 repr，其余走 `Py.str`（元组 `(1, 2)`、列表、`None`）。
 - jinjava 配置：`usePyishObjectMapper`、`useNaturalOperatorPrecedence`、`iterateOverMapKeys`。
 
@@ -79,7 +102,9 @@
 - `{% for x in seq %}a{% else %}e{% endfor %}` → `aaa`；`{% for x in seq if x>1 %}` 循环过滤 → `23`。
 - `{% if (n-(n+2)) %}` / `{% set t = 'xyz'[1] %}` 等标签表达式归一化。
 
-## 剩余 191 失败的归类（待修）
+## 191 → 0 期间消灭的系统性类别（历史归档）
+
+以下为收敛过程中消灭的类别，已全部修复：
 
 1. **expected-failure-but-rendered（占大头）**：oracle 期望 Python 报错，适配层宽松渲染。
    - `'ab'[1:'x']` / `'ab'[1:2:'x']` 非法切片索引应抛 `TypeError: slice indices must be integers or None...`，
@@ -132,9 +157,11 @@ python tools\python_compat\generate_semantics_contracts.py
 
 ## 下一步
 
-1. 非法切片改回抛 `TypeError`（对齐"expected failure"用例，预计消掉最大一块）。
-2. `_cpp_dictget` 缺失键/`Undefined` 基座返回 `Undefined`。
-3. 宏参数 generator/range 物化问题（jinjava `Collection` 展开拦截）。
-4. `not` 操作数内 `in`+字符串转义的归一化边界（case=665）。
-5. `is`+过滤器、`for-else` 嵌套配对。
-6. 归零后跑全量回归 + `git ls-files src/test/resources` 检查 + 文档同步。
+Jinja 差分 fuzz 已归零（3000/3000）。剩余可选工作：
+
+1. `is` 测试的边角一致性：`sameas`/`in`/`divisibleby`/比较类测试名仍走 jinjava 原生实现，
+   与 jinja2 语义可能有细微差异（如强制转换型 `contains`）。
+2. `Undefined` 的 `iterable` 判定：jinja2 `iterable(Undefined)` 因 `__iter__` 存在为 True，
+   当前 `_cpp_py_isiter` 对 `Undefined`（AbstractCollection）碰巧也判 true——行为一致但路径不同，
+   如未来 `Undefined` 改为非 Iterable 需注意。
+3. 其他迁移任务见 `WORK_PLAN.md`（全输入一致性认证仍为 0）。

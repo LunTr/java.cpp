@@ -1,6 +1,6 @@
 # Java.cpp
 
-2026-10-29 实现补充：已加入 Python 默认采样策略、embedding、completion（stop/echo/logprobs/流式）、chat/OpenAI 转发、配置重建及仓库文件匹配端口；原生入口为 `PythonLlama.load(Map)`。新增 449 组固定原版对照。Jinja 层面已补齐 38 个 str 方法（CPython 3.12 逐项对照）与 `{{-`/`-%}`/`{#-` 空白控制、keep_trailing_newline 源码级语义；完整构造/初始化失败状态及其余动态类型路径继续核实，实现状态与待验证范围见 [WORK_PLAN](WORK_PLAN.md)。本轮代码尚未换算为全函数一致性认证。
+2026-11-05 Jinja 差分收敛：基于 CPython 3.13.9 + jinja2 3.1.6 生成的 3000 条随机模板差分契约（`PythonJinjaFuzzContractTest`）已全部归零，63 条真实 chat template 固定契约同步通过；适配层覆盖切片软/硬语义、Python 真值与恒等 `is` 测试、惰性 `len`/属性错误（`PyDeferredError`）、range/generator/tuple repr 保全、`for...else` 与嵌套三元归一化、`is` 测试移植面（`iterable`/`sequence`/`string`/`number`/`boolean`/`integer`/`float`/`mapping`）。全量回归 89,713 用例 0 失败 0 错误，过程与架构记录见 [JINJA_FUZZ_PROGRESS](JINJA_FUZZ_PROGRESS.md)。已加入 Python 默认采样策略、embedding、completion（stop/echo/logprobs/流式）、chat/OpenAI 转发、配置重建及仓库文件匹配端口；原生入口为 `PythonLlama.load(Map)`。完整构造/初始化失败状态及其余动态类型路径继续核实，实现状态与待验证范围见 [WORK_PLAN](WORK_PLAN.md)。本轮代码尚未换算为全函数一致性认证。
 
 Java 21 + JNA 5.19.1，直接调用 llama.cpp b11669 C API 的面向对象封装。
 

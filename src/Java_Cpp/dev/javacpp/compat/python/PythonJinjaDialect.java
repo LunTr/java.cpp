@@ -1,6 +1,7 @@
 package dev.javacpp.compat.python;
 
 import dev.javacpp.python.PythonStrings;
+import java.util.Map;
 import java.util.Set;
 
 /** Token-preserving normalization of Python expression precedence for the Java template engine. */
@@ -56,7 +57,77 @@ final class PythonJinjaDialect {
         expressionEnd = content.length() - 1;
       }
       String expression = content.substring(expressionStart, expressionEnd);
-      expression = operands(methods(PythonJinjaSlices.normalize(expression)));
+      String rawExpr = expression.strip();
+      String tagWord = kind == '%' ? firstWord(rawExpr) : "";
+      // Every evaluable expression is handled by PyExpression (_cpp_py_evalb), the
+      // self-contained parser/evaluator that keeps Jinja2 precedence and Python
+      // semantics. Tag structure (for-else, set LHS, loop vars) stays native.
+      String emitted = null;
+      if (kind == '{') {
+        emitted = "_cpp_py_evalb('" + b64(rawExpr) + "')";
+      } else if (rawExpr.startsWith("_cpp_py_") || rawExpr.startsWith("(_cpp_py_")
+          || rawExpr.startsWith("for ") && rawExpr.contains("_cpp_py_")) {
+        // already-rewritten internals (forElse output) pass through unchanged
+        emitted = rawExpr;
+      } else {
+        switch (tagWord) {
+          case "if", "elif", "while" ->
+              emitted = tagWord + " (_cpp_py_truthy(_cpp_py_evalb('" + b64(rawExpr.substring(tagWord.length())) + "')))";
+          case "do", "print" ->
+              emitted = tagWord + " _cpp_py_evalb('" + b64(rawExpr.substring(tagWord.length())) + "')";
+          case "set" -> {
+            int eq = assignEquals(rawExpr);
+            if (eq >= 0) {
+              emitted = "set " + rawExpr.substring(3, eq).strip() + " = _cpp_py_evalb('"
+                  + b64(rawExpr.substring(eq + 1)) + "')";
+            }
+          }
+          case "for" -> {
+            int inAt = forIn(rawExpr);
+            if (inAt > 0) {
+              String vars = rawExpr.substring(3, inAt).strip();
+              String rest = rawExpr.substring(inAt + 2).strip();
+              boolean recursive = rest.endsWith(" recursive");
+              if (recursive) rest = rest.substring(0, rest.length() - 10).strip();
+              int ifAt = topLevelIf(rest);
+              if (ifAt >= 0) {
+                emitted = "for " + vars + " in _cpp_py_forif(_cpp_py_evalb('"
+                    + b64(rest.substring(0, ifAt)) + "'),'" + b64(rest.substring(ifAt + 2))
+                    + "','" + vars + "')" + (recursive ? " recursive" : "");
+              } else {
+                emitted = "for " + vars + " in _cpp_py_iter(_cpp_py_evalb('"
+                    + b64(rest) + "'))" + (recursive ? " recursive" : "");
+              }
+            }
+          }
+          default -> {}
+        }
+      }
+      if (emitted != null) {
+        result.append('{').append(kind);
+        if (left) result.append(content.charAt(0));
+        result.append(emitted);
+        if (right) result.append(content.charAt(content.length() - 1));
+        result.append(close);
+        offset = end + 2;
+        continue;
+      }
+      String sliced = PythonJinjaSlices.normalize(expression);
+      String probe = sliced.stripLeading();
+      if (kind == '%' && (probe.startsWith("set ") || probe.equals("set"))) {
+        // '{% set ns.attr = v %}' is a namespace assignment jinjava parses natively;
+        // the '.name' rewrite must only run on the value side.
+        int eq = assignEquals(sliced);
+        if (eq < 0) {
+          expression = operands(methods(sliced));
+        } else {
+          expression =
+              operands(sliced.substring(0, eq + 1))
+                  + operands(methods(sliced.substring(eq + 1)));
+        }
+      } else {
+        expression = operands(methods(sliced));
+      }
       String stripped = expression.stripLeading();
       boolean isFor = stripped.startsWith("for ") || stripped.equals("for");
       result.append('{').append(kind);
@@ -250,54 +321,85 @@ final class PythonJinjaDialect {
         while (j < text.length()
             && (Character.isLetterOrDigit(text.charAt(j)) || text.charAt(j) == '_')) j++;
         String name = text.substring(i + 1, j);
-        if (j < text.length() && text.charAt(j) == '(' && PythonStrings.NAMES.contains(name)) {
+        boolean methodCall = j < text.length() && text.charAt(j) == '(';
+        if (methodCall && PythonStrings.NAMES.contains(name)) {
           result.append("|py_").append(name);
           i = j - 1;
           continue;
         }
-        // '.name' after ')'/']'/'}' ('{..}.k', '(x).k', 'x[0].k'): jinjava resolves
-        // attribute access on grouped/literal values to singleton lists, so go
-        // through a dict-lookup function like Jinja2 does. Identifier bases are
-        // rewritten only for the dict content names - jinjava must keep loop.*,
-        // namespace attrs and method calls native.
+        // '.name' reads and '.name(args)' calls go through helpers implementing
+        // jinja2's getattr-then-getitem order - jinjava's native resolution leaks
+        // Java methods (d.keySet(), s.length(), messages.append()) and resolves
+        // attribute access on grouped/literal values to singleton lists. The only
+        // base left native is the 'loop' variable, whose ForLoop attributes
+        // (index, previtem, cycle) jinjava must keep resolving itself.
         int prev = result.length() - 1;
         while (prev >= 0 && Character.isWhitespace(result.charAt(prev))) prev--;
-        boolean methodCall = j < text.length() && text.charAt(j) == '(';
-        if (prev >= 0 && !methodCall && ")]}".indexOf(result.charAt(prev)) >= 0) {
-          String prefix = result.toString();
-          int base = operandStart(prefix, prev + 1);
-          String operand = prefix.substring(base);
-          result.setLength(base);
-          result.append("(_cpp_dictget(").append(operand).append(",'").append(name).append("'))");
-          i = j - 1;
+        if (prev < 0) {
+          result.append(c);
           continue;
         }
-        if (prev >= 0
-            && !methodCall
-            && Character.isJavaIdentifierPart(result.charAt(prev))
-            && DICT_ATTRS.contains(name)) {
-          int base = prev;
+        String operand = null;
+        int base = -1;
+        if (")]}".indexOf(result.charAt(prev)) >= 0) {
+          String prefix = result.toString();
+          base = operandStart(prefix, prev + 1);
+          operand = prefix.substring(base);
+        } else if (Character.isJavaIdentifierPart(result.charAt(prev))) {
+          base = prev;
           while (base > 0
               && (Character.isJavaIdentifierPart(result.charAt(base - 1))
                   || result.charAt(base - 1) == '.')) base--;
-          String operand = result.substring(base, prev + 1);
-          result.setLength(base);
-          result.append("(_cpp_dictget(").append(operand).append(",'").append(name).append("'))");
+          operand = result.substring(base, prev + 1);
+        }
+        if (operand == null || operand.equals("loop")) {
+          result.append(c);
+          continue;
+        }
+        // operandStart may pull whitespace before the base into the operand ('x in f().y'
+        // -> ' (f())'); re-emit it ahead of the call so 'for x in y' keeps 'in ('.
+        int lead = 0;
+        while (lead < operand.length() && Character.isWhitespace(operand.charAt(lead))) lead++;
+        String inner = operand.substring(lead);
+        // A bare name gets _cpp_py_name so an unbound 'x.y' reports "'x' is
+        // undefined" instead of the generic missing-attribute error.
+        if (isIdentifier(inner) && !KEYWORDS.contains(inner))
+          inner = "_cpp_py_name(" + inner + ",'" + inner + "')";
+        result.setLength(base);
+        result.append(operand, 0, lead);
+        if (!methodCall) {
+          result
+              .append("(_cpp_dictget(")
+              .append(inner)
+              .append(",'")
+              .append(name)
+              .append("'))");
           i = j - 1;
           continue;
         }
+        int close = matchingClose(text, j);
+        if (close < 0) {
+          result.append(operand).append(c);
+          continue;
+        }
+        result
+            .append("(_cpp_py_callm(")
+            .append(inner)
+            .append(",'")
+            .append(name)
+            .append('\'');
+        String params = text.substring(j + 1, close);
+        if (!params.isBlank()) {
+          result.append(',').append(params);
+        }
+        result.append("))");
+        i = close;
+        continue;
       }
       result.append(c);
     }
     return result.toString();
   }
-
-  /**
-   * Dict attribute names rewritten through _cpp_dictget for identifier bases
-   * ({@code d.content}, {@code data.role}) - the grammar's mapping keys, kept away
-   * from {@code loop.index}/{@code ns.count}/method calls.
-   */
-  private static final Set<String> DICT_ATTRS = Set.of("content", "role", "x", "y", "k");
 
   /**
    * jinjava ignores {@code else} in for-loops; rewrite
@@ -413,19 +515,26 @@ final class PythonJinjaDialect {
               cond = raw.substring(ifW[0] + 2).strip();
             }
           }
-            if (cond != null) body = "{% if (" + argSafe(cond) + ") %}" + body + "{% endif %}";
+            if (cond != null)
+              body =
+                  "{% if (_cpp_py_truthy(_cpp_py_evalb('"
+                      + b64(cond)
+                      + "'))) %}"
+                      + body
+                      + "{% endif %}";
           boolean lstrip = forTag.startsWith("{%-"), rstrip = forTag.endsWith("-%}");
-          out.append("{% if (")
-              .append(argSafe(iterable))
-              .append(") %}")
+          out.append("{% if (_cpp_py_truthy(_cpp_py_evalb('")
+              .append(b64(iterable))
+              .append("'))) %}")
               .append("{%");
           if (lstrip) {
             out.append("-");
           }
           out.append(" for ")
               .append(vars)
-              .append(" in ")
-              .append(argSafe(iterable));
+              .append(" in _cpp_py_iter(_cpp_py_evalb('")
+              .append(b64(iterable))
+              .append("'))");
           if (rstrip) {
             out.append(" -");
           }
@@ -537,7 +646,13 @@ final class PythonJinjaDialect {
     return s;
   }
 
-  /** {@code A if C else B} -> {@code _cpp_py_tern(C, A, B)}. */
+  /**
+   * {@code A if C else B} -> {@code (_cpp_py_truthy(C) ? A : B)}. EL '?:' evaluates one
+   * arm lazily like Python; a function-call rewrite would evaluate both, running
+   * dead-arm failures like {@code raise_exception} early. _cpp_py_truthy wraps the
+   * condition because EL counts the strings "false"/"" as false where CPython counts
+   * every non-empty string as true.
+   */
   private static String ternary(String text) {
     while (true) {
       int[] at = wordAt(text, 0, "if");
@@ -556,14 +671,18 @@ final class PythonJinjaDialect {
       int leftStart = operandStartLow(text, at[0], IF_STOPS);
       int condEnd = elseAt[0];
       int rightEnd = operandEndLow(text, elseAt[0] + 4, TERNARY_STOPS);
+      // The whole ternary sits inside _cpp_py_strict, a passthrough call, because
+      // grouping a '?:' in plain parens makes jinjava evaluate Map results as a
+      // single-element list. The arms are parenthesised since juel reads 'x : f()'
+      // as a map-literal pair - collection literals stay bare for the same reason.
       String rewritten =
           text.substring(0, leftStart)
-              + "_cpp_py_tern("
+              + "_cpp_py_strict(_cpp_py_truthy("
               + argSafe(text.substring(at[0] + 2, condEnd))
-              + ','
-              + argSafe(text.substring(leftStart, at[0]))
-              + ','
-              + argSafe(text.substring(condEnd + 4, rightEnd))
+              + ") ? "
+              + arm(argSafe(text.substring(leftStart, at[0])))
+              + " : "
+              + arm(argSafe(text.substring(condEnd + 4, rightEnd)))
               + ')'
               + text.substring(rightEnd);
       text = rewritten;
@@ -573,6 +692,84 @@ final class PythonJinjaDialect {
   private static final String[] IF_STOPS = {"if", "else"};
   private static final String[] TERNARY_STOPS = {"if", "else"};
   private static final String[] LOW_STOPS = {"and", "or", "if", "else"};
+
+  /** Literals that read like names but are not context bindings. */
+  private static final Set<String> KEYWORDS =
+      Set.of("none", "None", "true", "True", "false", "False");
+
+  private static String firstWord(String text) {
+    int end = 0;
+    while (end < text.length()
+        && Character.isJavaIdentifierPart(text.charAt(end))) end++;
+    return text.substring(0, end);
+  }
+
+  private static String b64(String text) {
+    return java.util.Base64.getEncoder()
+        .encodeToString(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
+  /** Depth-0 ' if ' position inside a for-iterable expression, or -1. */
+  private static int topLevelIf(String text) {
+    char quote = 0;
+    int depth = 0;
+    for (int i = 0; i <= text.length() - 4; i++) {
+      char c = text.charAt(i);
+      if (quote != 0) {
+        if (c == '\\') i++;
+        else if (c == quote) quote = 0;
+        continue;
+      }
+      if (c == '\'' || c == '"') quote = c;
+      else if ("([{".indexOf(c) >= 0) depth++;
+      else if (")]}".indexOf(c) >= 0) depth--;
+      else if (depth == 0
+          && text.charAt(i) == 'i'
+          && text.charAt(i + 1) == 'f'
+          && (i == 0 || !Character.isJavaIdentifierPart(text.charAt(i - 1)))
+          && (i + 2 >= text.length()
+              || !Character.isJavaIdentifierPart(text.charAt(i + 2)))) return i;
+    }
+    return -1;
+  }
+
+  private static boolean isIdentifier(String text) {
+    if (text.isEmpty() || !Character.isJavaIdentifierStart(text.charAt(0))) return false;
+    for (int i = 1; i < text.length(); i++) {
+      if (!Character.isJavaIdentifierPart(text.charAt(i))) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Parenthesise a rewritten operand for a '?:' arm - needed so juel does not read
+   * 'x : f()' as a map-literal pair - except collection literals, whose parens
+   * jinjava evaluates to a single-element list instead of the literal itself.
+   */
+  private static String arm(String text) {
+    String trimmed = text.strip();
+    if (!trimmed.isEmpty() && (trimmed.charAt(0) == '{' || trimmed.charAt(0) == '['))
+      return trimmed;
+    return '(' + trimmed + ')';
+  }
+
+  // 'x is T' tests ported to _cpp_py_* helpers; any other test name stays a
+  // native jinjava 'is' test (mapping/sameas/in/gt/... and names jinjava
+  // lacks, which error like jinja2's unknown test).
+  private static final Map<String, String> IS_TESTS =
+      Map.of(
+          "iterable", "_cpp_py_isiter",
+          "sequence", "_cpp_py_isseq",
+          "string", "_cpp_py_isstr",
+          "number", "_cpp_py_isnum",
+          "boolean", "_cpp_py_isbool",
+          "integer", "_cpp_py_isint",
+          "int", "_cpp_py_isint",
+          "float", "_cpp_py_isfloat",
+          "mapping", "_cpp_py_ismap");
+
+  private static final Set<String> IS_PORTED =
+      Set.of("defined", "undefined", "true", "false", "__cpp_none");
 
   /**
    * 'not X' -> '(_cpp_py_not(X))'. jinjava binds 'not' tighter than Python AND
@@ -660,11 +857,14 @@ final class PythonJinjaDialect {
   private static String isTests(String text) {
     StringBuilder out = new StringBuilder(text.length() + 16);
     int cursor = 0;
+    int scan = 0;
     while (true) {
+      if (scan < cursor) scan = cursor;
       int at = -1;
       boolean negated = false;
+      int nameAt = -1;
       char quote = 0;
-      for (int i = cursor; i < text.length(); i++) {
+      for (int i = scan; i < text.length(); i++) {
         char c = text.charAt(i);
         if (quote != 0) {
           if (c == '\\') i++;
@@ -675,25 +875,21 @@ final class PythonJinjaDialect {
           quote = c;
           continue;
         }
-        if (text.startsWith(" is not ", i)) {
-          at = i;
+        if (!matchWordAt(text, i, "is")) continue;
+        at = i;
+        int probe = i + 2;
+        while (probe < text.length() && Character.isWhitespace(text.charAt(probe))) probe++;
+        if (matchWordAt(text, probe, "not")) {
           negated = true;
-          break;
+          nameAt = probe + 3;
+        } else {
+          nameAt = i + 2;
         }
-        if (text.startsWith(" is ", i)) {
-          at = i;
-          break;
-        }
+        break;
       }
       if (at < 0) {
         out.append(text, cursor, text.length());
         return out.toString();
-      }
-      int nameAt;
-      if (negated) {
-        nameAt = at + " is not ".length();
-      } else {
-        nameAt = at + " is ".length();
       }
       while (nameAt < text.length() && Character.isWhitespace(text.charAt(nameAt))) nameAt++;
       int nameEnd = nameAt;
@@ -707,38 +903,16 @@ final class PythonJinjaDialect {
         while (nameEnd < text.length()
             && Character.isJavaIdentifierPart(text.charAt(nameEnd))) nameEnd++;
       }
-      String name =
-          nameEnd > nameAt
-              ? text
-                  .substring(nameAt, nameEnd)
-                  .replaceAll("^\\(|\\)$", "")
-              : null;
-      boolean ported =
-          name != null
-              && (name.equals("defined")
-                  || name.equals("true")
-                  || name.equals("false")
-                  || name.equals("__cpp_none"));
+      String name = null;
+      if (nameEnd > nameAt) {
+        name = text.substring(nameAt, nameEnd).replaceAll("^\\(|\\)$", "");
+      }
+      boolean ported = name != null && (IS_PORTED.contains(name) || IS_TESTS.containsKey(name));
       int leftStart = operandStart(text, at);
       if (!ported) {
-        // Unported test name or non-name token - keep the equality fallback so
-        // 'x is foo' still approximates as a comparison.
-        int rightEnd = operandEnd(text, nameAt);
-        String comparison;
-        if (negated) {
-          comparison = "_cpp_py_ne";
-        } else {
-          comparison = "_cpp_py_eq";
-        }
-        out.append(text, cursor, leftStart)
-            .append('(')
-            .append(comparison)
-            .append('(')
-            .append(argSafe(text.substring(leftStart, at)))
-            .append(',')
-            .append(argSafe(text.substring(nameAt, rightEnd)))
-            .append("))");
-        cursor = rightEnd;
+        // Test names jinjava implements natively (mapping, sameas, in, gt, lt,
+        // divisibleby, ...): leave 'x is T' untouched for jinjava to evaluate.
+        scan = nameEnd;
         continue;
       }
       int probe = nameEnd;
@@ -774,6 +948,12 @@ final class PythonJinjaDialect {
         } else {
           function = "_cpp_py_defined";
         }
+      } else if (name.equals("undefined")) {
+        if (negated) {
+          function = "_cpp_py_defined";
+        } else {
+          function = "_cpp_py_ndef";
+        }
       } else if (name.equals("true")) {
         function = "_cpp_py_istrue";
       } else if (name.equals("false")) {
@@ -784,11 +964,13 @@ final class PythonJinjaDialect {
         } else {
           function = "_cpp_py_eq";
         }
+      } else {
+        function = IS_TESTS.get(name);
       }
       out.append(text, cursor, leftStart).append('(');
       if (negated && function.startsWith("_cpp_py_is")) out.append("_cpp_py_not(");
       out.append(function).append('(').append(argSafe(text.substring(leftStart, at)));
-      if (!name.equals("defined") && !function.startsWith("_cpp_py_is"))
+      if (function.equals("_cpp_py_eq") || function.equals("_cpp_py_ne"))
         out.append(',').append(argSafe(name));
       if (negated && function.startsWith("_cpp_py_is")) out.append(')');
       out.append("))");
@@ -820,7 +1002,11 @@ final class PythonJinjaDialect {
     if (c == '\'' || c == '"') j = quoteEnd(text, j) + 1;
     else if (c == '(' || c == '[' || c == '{') {
       int close = matchingClose(text, j);
-      j = close < 0 ? j + 1 : close + 1;
+      if (close < 0) {
+        j = j + 1;
+      } else {
+        j = close + 1;
+      }
     } else {
       while (j < text.length() && Character.isJavaIdentifierPart(text.charAt(j))) j++;
     }
@@ -847,16 +1033,20 @@ final class PythonJinjaDialect {
   }
 
   /**
-   * {@code a or b} -> {@code _cpp_py_tern(a, a, b)}, {@code a and b} ->
-   * {@code _cpp_py_tern(a, b, a)} - jinjava returns booleans for and/or where Python
-   * returns the deciding operand.
+   * {@code a or b} -> {@code (_cpp_py_truthy(a) ? a : b)}, {@code a and b} ->
+   * {@code (_cpp_py_truthy(a) ? b : a)} - jinjava's own and/or return booleans where
+   * Python returns the deciding operand, and the EL '?:' keeps the dead side
+   * unevaluated like Python's short-circuit. The deciding operand is emitted twice,
+   * so a call with side effects (loop.cycle) can observe a double evaluation Python
+   * would not perform - accepted, every registered function is side-effect free.
    */
   private static String orAnd(String text) {
-    for (String[] form :
-        new String[][] {{"or", "_cpp_py_tern(%s,%s,%s)"}, {"and", "_cpp_py_tern(%s,%s,%s)"}}) {
-      String word = form[0];
+    for (String word : new String[] {"or", "and"}) {
       boolean or = word.equals("or");
-      String[] stops = or ? new String[] {"or", "if", "else"} : LOW_STOPS;
+      String[] stops = LOW_STOPS;
+      if (or) {
+        stops = new String[] {"or", "if", "else"};
+      }
       StringBuilder out = new StringBuilder(text.length() + 16);
       int offset = 0, emitted = -1;
       int emittedLeft = -1, emittedRight = -1;
@@ -881,9 +1071,12 @@ final class PythonJinjaDialect {
           String left = out.substring(cut) + text.substring(Math.min(emittedRight, at), at);
           out.setLength(cut);
           String safeLeft = argSafe(left);
-          out.append(or
-              ? "(_cpp_py_tern(" + safeLeft + ',' + safeLeft + ',' + right + "))"
-              : "(_cpp_py_tern(" + safeLeft + ',' + right + ',' + safeLeft + "))");
+          String armLeft = arm(safeLeft), armRight = arm(right);
+          if (or) {
+            out.append("_cpp_py_strict(_cpp_py_truthy(" + safeLeft + ") ? " + armLeft + " : " + armRight + ')');
+          } else {
+            out.append("_cpp_py_strict(_cpp_py_truthy(" + safeLeft + ") ? " + armRight + " : " + armLeft + ')');
+          }
           offset = rightEnd;
           emitted = -1;
           continue;
@@ -893,9 +1086,12 @@ final class PythonJinjaDialect {
         if (!raw.isBlank()) emitted = -1;
         int start = out.length();
         String left = argSafe(text.substring(leftStart, at));
-        out.append(or
-            ? "(_cpp_py_tern(" + left + ',' + left + ',' + right + "))"
-            : "(_cpp_py_tern(" + left + ',' + right + ',' + left + "))");
+        String armLeft = arm(left), armRight = arm(right);
+        if (or) {
+          out.append("_cpp_py_strict(_cpp_py_truthy(" + left + ") ? " + armLeft + " : " + armRight + ')');
+        } else {
+          out.append("_cpp_py_strict(_cpp_py_truthy(" + left + ") ? " + armRight + " : " + armLeft + ')');
+        }
         offset = rightEnd;
         emitted = start;
         emittedLeft = leftStart;
@@ -1013,7 +1209,10 @@ final class PythonJinjaDialect {
       out.append("_cpp_tuple(");
       int from = 0;
       for (int k = 0; k <= commas.size(); k++) {
-        int commaAt = k < commas.size() ? commas.get(k)[0] : inner.length();
+        int commaAt = inner.length();
+        if (k < commas.size()) {
+          commaAt = commas.get(k)[0];
+        }
         if (k > 0) out.append(',');
         out.append(argSafe(inner.substring(from, commaAt)));
         from = commaAt + 1;

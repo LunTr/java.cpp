@@ -25,6 +25,7 @@ public enum PythonErrorType {
   UNICODE_ENCODE_ERROR("UnicodeEncodeError", false),
   MEMORY_ERROR("MemoryError", false),
   ZERO_DIVISION_ERROR("ZeroDivisionError", false),
+  SECURITY_ERROR("SecurityError", false),
   BASE_EXCEPTION("Exception", false),
   RUNTIME_WARNING("RuntimeWarning", true),
   DEPRECATION_WARNING("DeprecationWarning", true);
